@@ -1,0 +1,53 @@
+# Goodnotes (local) — MCP connector for Claude
+
+ให้ Claude อ่าน ค้นหา และดูโน้ตใน Goodnotes 6 บน Mac เครื่องนี้ได้ ไม่ต้องติดตั้งอะไรเพิ่ม (ใช้ Node ที่มากับ Claude Desktop)
+
+## ติดตั้ง
+
+**Claude Desktop:** ดับเบิลคลิก `goodnotes-local.mcpb` (หรือ Settings > Extensions > Install Extension แล้วเลือกไฟล์) จากนั้นเปิดใช้
+
+**Claude Code:**
+```
+claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
+```
+(ต้องมี Node 22.5 ขึ้นไป)
+
+ครั้งแรก macOS อาจถามว่า "Claude would like to access data from other apps" ให้กด Allow
+ถ้าไม่ถาม แต่ `goodnotes_status` แจ้งว่าเปิดข้อมูลไม่ได้ ให้เพิ่ม Claude ใน System Settings > Privacy & Security > Full Disk Access แล้วเปิด Claude ใหม่
+
+## เครื่องมือ
+
+| เครื่องมือ | ทำอะไร |
+|---|---|
+| `goodnotes_status` | เช็กว่าเข้าถึงข้อมูลได้ไหม เจอกี่สมุด |
+| `list_folders`, `list_notebooks` | ดูโฟลเดอร์และสมุดทั้งหมด (ล่าสุดก่อน) |
+| `get_notebook` | ดูหน้าในสมุดพร้อมตัวอย่างข้อความแต่ละหน้า |
+| `read_page` | อ่านข้อความเต็มของหน้า: ลายมือ (ที่ Goodnotes แปลงไว้), text box, ข้อความ PDF |
+| `read_notebook` | อ่านหลายหน้าพร้อมกัน สำหรับสรุปทั้งเล่ม |
+| `search` | ค้นทุกสมุด: ชื่อ, ลายมือ, text box, PDF, outline |
+| `get_page_image` | ดูรูปหน้า (thumbnail ที่ Goodnotes cache ไว้ มีลายมือด้วย) |
+| `export_page_background` | บันทึกไฟล์ PDF/รูปต้นฉบับที่อยู่ใต้หน้า ไปที่ ~/Downloads/Goodnotes from Claude |
+| `import_to_goodnotes` | นำ PDF/รูปเข้า Goodnotes เป็นสมุดใหม่ |
+
+## ข้อจำกัด (สำคัญ)
+
+- **แก้ไขสมุดเดิมไม่ได้** ลายเส้นเก็บในฐานข้อมูลภายในของ Goodnotes (RocksDB + CRDT) ที่ sync กับ iCloud การเขียนตรงเสี่ยงทำโน้ตเสียทุกอุปกรณ์ connector นี้จึงเปิดแบบอ่านอย่างเดียวเสมอ
+  ทางที่ปลอดภัย: ให้ Claude สร้าง PDF (สรุป, แบบฝึก ฯลฯ) แล้ว `import_to_goodnotes` เป็นสมุดใหม่
+- **ข้อความลายมือมาจากระบบจดจำของ Goodnotes** อาจผิดได้มาก โดยเฉพาะลายมือเร็วหรือภาษาไทย ใช้ `alternatives: true` หรือ `get_page_image` ช่วยตรวจ
+- หน้าที่ยังไม่ถูก index จะไม่มีข้อความ (Goodnotes index เองเมื่อเปิดหน้านั้น)
+- `get_page_image` มีภาพเฉพาะหน้าที่ Goodnotes เคยสร้าง thumbnail ไว้ ถ้าไม่มีให้เปิดหน้านั้นใน Goodnotes ครั้งหนึ่ง
+- Export PDF ทั้งเล่มพร้อมลายมือยังต้องทำในแอป (Share > Export)
+- ไฟล์ PDF บางไฟล์อาจยังอยู่บน iCloud ไม่ได้โหลดลงเครื่อง
+
+## ตั้งค่าเพิ่ม (env)
+
+- `GOODNOTES_LIBRARY` ตำแหน่งข้อมูล ค่าเริ่มต้น `~/Library/Containers/com.goodnotesapp.x/Data/Library`
+- `GOODNOTES_EXPORT_DIR` โฟลเดอร์สำหรับ export
+- `GOODNOTES_ROOT_FOLDER` id ของ root library ถ้าตรวจอัตโนมัติผิด
+
+## สร้างไฟล์ .mcpb เอง
+
+```
+cd goodnotes-mcp
+zip -r goodnotes-local.mcpb manifest.json server README.md
+```

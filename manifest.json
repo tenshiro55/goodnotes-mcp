@@ -1,0 +1,34 @@
+{
+  "manifest_version": "0.2",
+  "name": "goodnotes-local",
+  "display_name": "Goodnotes (local)",
+  "version": "0.1.0",
+  "description": "Read and search your Goodnotes 6 notebooks on this Mac: handwriting text, typed text, PDF text and page thumbnails. Can import new PDFs into Goodnotes.",
+  "long_description": "Reads Goodnotes 6's own local index on macOS in read-only mode. It never writes into Goodnotes' data. Existing notebooks cannot be edited; new content can be added by importing a PDF or image as a new notebook.",
+  "author": { "name": "tenshiro" },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": {}
+    }
+  },
+  "tools": [
+    { "name": "goodnotes_status", "description": "Check access to the Goodnotes data" },
+    { "name": "list_notebooks", "description": "List notebooks" },
+    { "name": "list_folders", "description": "List folders" },
+    { "name": "get_notebook", "description": "Pages of a notebook with previews" },
+    { "name": "read_page", "description": "Full text of one page" },
+    { "name": "read_notebook", "description": "Text of many pages" },
+    { "name": "search", "description": "Search handwriting, typed text, PDF text and names" },
+    { "name": "get_page_image", "description": "Cached thumbnail of a page" },
+    { "name": "export_page_background", "description": "Save the original PDF/image behind a page" },
+    { "name": "import_to_goodnotes", "description": "Import a PDF or image as a new notebook" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": { "node": ">=22.5.0" }
+  }
+}
