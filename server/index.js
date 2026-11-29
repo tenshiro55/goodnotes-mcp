@@ -655,7 +655,7 @@ if (require.main === module) {
       Promise.resolve(handle(msg)).catch((e) => console.error(e));
     }
   });
-  process.stdin.on('end', () => { log('stdin closed'); process.exit(0); });
+  process.stdin.on('end', () => { log('stdin closed'); }); // let pending replies flush; the process exits once idle
 }
 
 module.exports = { tools, decodeInk, xmlString, xmlBool, xmlData, describeAccount };
