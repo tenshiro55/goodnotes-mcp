@@ -51,3 +51,10 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 cd goodnotes-mcp
 zip -r goodnotes-local.mcpb manifest.json server README.md
 ```
+
+## แก้ปัญหา
+
+- **"Request timed out" / server failed:** มักเกิดจาก macOS กำลังรอให้อนุญาตอ่านข้อมูลของ Goodnotes (หน้าต่างอาจซ่อนอยู่หลังหน้าต่างอื่น) ตั้งแต่ v0.2.0 server จะไม่ค้างแล้ว แต่จะตอบกลับว่าต้องกด Allow
+  ถ้าไม่เห็นหน้าต่าง: System Settings > Privacy & Security > Full Disk Access > เปิด Claude แล้วปิด-เปิด Claude ใหม่
+- **ดู log:** ติดตั้งผ่าน .mcpb จะเขียน log ไว้ที่ `~/Developer/goodnotes-mcp/debug.log` (ตั้งเองได้ด้วย env `GOODNOTES_MCP_LOG`) และ Claude Desktop เก็บ log ไว้ที่ `~/Library/Logs/Claude/mcp-server-Goodnotes (local).log`
+- ถ้า Node ไม่มี `node:sqlite` server จะใช้ `/usr/bin/sqlite3` ของ macOS แทนโดยอัตโนมัติ

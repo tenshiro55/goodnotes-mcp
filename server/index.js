@@ -5,41 +5,88 @@
 'use strict';
 
 process.removeAllListeners('warning');
-process.on('warning', (w) => { if (w.name !== 'ExperimentalWarning') console.error(w); });
+process.on('warning', (w) => { if (w.name !== 'ExperimentalWarning') log('warning', String(w)); });
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
 
-let DatabaseSync;
-try { ({ DatabaseSync } = require('node:sqlite')); }
-catch (e) { DatabaseSync = null; }
-
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const LIB = process.env.GOODNOTES_LIBRARY ||
   path.join(os.homedir(), 'Library/Containers/com.goodnotesapp.x/Data/Library');
 const DB_DIR = path.join(LIB, 'Databases');
 const ATTACH_DIR = path.join(LIB, 'Attachments');
 const THUMB_DIR = path.join(LIB, 'Caches/com.pinterest.PINDiskCache.PINCacheShared');
 const EXPORT_DIR = process.env.GOODNOTES_EXPORT_DIR || path.join(os.homedir(), 'Downloads', 'Goodnotes from Claude');
+const LOG_FILE = process.env.GOODNOTES_MCP_LOG || path.join(os.tmpdir(), 'goodnotes-mcp.log');
+
+// ---------- debug log (never stdout: stdout is the MCP channel) ----------
+function log(...args) {
+  const line = `${new Date().toISOString()} [${process.pid}] ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}\n`;
+  try { fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true }); fs.appendFileSync(LOG_FILE, line); } catch (e) { /* ignore */ }
+  try { process.stderr.write(line); } catch (e) { /* ignore */ }
+}
+process.on('uncaughtException', (e) => log('uncaughtException', String(e && e.stack || e)));
+process.on('unhandledRejection', (e) => log('unhandledRejection', String(e && e.stack || e)));
 
 // ---------- database access ----------
+// Prefer node:sqlite. Some Node/Electron builds lack it, so fall back to macOS's /usr/bin/sqlite3.
+let DatabaseSync = null, sqliteLoadError = null;
+if (!process.env.GOODNOTES_FORCE_CLI) { try { ({ DatabaseSync } = require('node:sqlite')); } catch (e) { sqliteLoadError = String(e && e.message || e); } }
+const SQLITE_CLI = [process.env.GOODNOTES_SQLITE3, '/usr/bin/sqlite3', '/opt/homebrew/bin/sqlite3', '/usr/local/bin/sqlite3'].find((p) => { if (!p) return false; try { fs.accessSync(p, fs.constants.X_OK); return true; } catch (e) { return false; } });
+
+function quote(v) {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number') return String(v);
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+function inline(sql, params) {
+  let i = 0;
+  return sql.replace(/\?/g, () => quote(params[i++]));
+}
+class CliDb {
+  constructor(file) { this.file = file; }
+  all(sql, params) {
+    const out = execFileSync(SQLITE_CLI, ['-readonly', '-json', this.file, inline(sql, params)],
+      { maxBuffer: 512 * 1024 * 1024, encoding: 'utf8', timeout: 60000 });
+    return out.trim() ? JSON.parse(out) : [];
+  }
+}
+
 let _proj = null, _fts = null;
 function openDb(name) {
-  if (!DatabaseSync) throw new Error('This Node.js has no node:sqlite. Use Node 22.5 or newer (Claude Desktop\'s built-in Node works).');
   const file = path.join(DB_DIR, name);
-  try { fs.accessSync(file, fs.constants.R_OK); }
-  catch (e) {
-    throw new Error(`Cannot read ${file} (${e.code}). Is Goodnotes 6 for Mac installed and signed in? ` +
-      'If macOS blocked access, allow the app that runs this server under System Settings > Privacy & Security > App Management / Full Disk Access, then restart it.');
+  if (DatabaseSync) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    return { all: (sql, params) => db.prepare(sql).all(...params) };
   }
-  return new DatabaseSync(file, { readOnly: true });
+  if (SQLITE_CLI) return new CliDb(file);
+  throw new Error(`No SQLite available (node:sqlite: ${sqliteLoadError}; no sqlite3 command found).`);
 }
 function proj() { return _proj || (_proj = openDb('projection.sqlite')); }
 function fts() { return _fts || (_fts = openDb('fts.sqlite')); }
-function all(db, sql, ...p) { return db.prepare(sql).all(...p); }
-function one(db, sql, ...p) { return db.prepare(sql).get(...p); }
+function all(db, sql, ...p) { return db.all(sql, p); }
+function one(db, sql, ...p) { return db.all(sql, p)[0]; }
+
+// macOS protects other apps' containers. The first read can block while macOS shows
+// "… would like to access data from other apps". Probe in a child process with a timeout
+// so the server itself never hangs.
+let accessOk = false;
+function checkAccess() {
+  if (accessOk) return Promise.resolve();
+  const file = path.join(DB_DIR, 'projection.sqlite');
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    execFile('/bin/test', ['-r', file], { timeout: 20000 }, (err) => {
+      log('access probe', { file, ms: Date.now() - t0, err: err && (err.killed ? 'timeout' : err.code) });
+      if (!err) { accessOk = true; return resolve(); }
+      if (err.killed) return reject(new Error('macOS is waiting for permission to read Goodnotes data. Look for a dialog like "Claude would like to access data from other apps" (it may be behind other windows) and click Allow, then try again. If no dialog appears: System Settings > Privacy & Security > Full Disk Access > turn on Claude, then quit and reopen Claude.'));
+      if (!fs.existsSync(path.dirname(LIB))) return reject(new Error(`Goodnotes 6 data not found at ${LIB}. Is Goodnotes for Mac installed and opened at least once?`));
+      reject(new Error(`Cannot read ${file}. macOS blocked access: open System Settings > Privacy & Security > Full Disk Access, turn on Claude, then quit and reopen Claude.`));
+    });
+  });
+}
 
 // ---------- library model ----------
 let _lib = null, _libAt = 0;
@@ -401,7 +448,7 @@ const tools = {
       const lib = library();
       const users = lib.notebooks.filter((n) => n.is_user);
       const hw = one(fts(), 'SELECT COUNT(DISTINCT page_id) AS n FROM annotation_text_content').n;
-      return { version: VERSION, data_folder: LIB, notebooks: users.length, folders: lib.userFolders.length,
+      return { version: VERSION, node: process.version, sqlite: DatabaseSync ? 'node:sqlite' : SQLITE_CLI, log_file: LOG_FILE, data_folder: LIB, notebooks: users.length, folders: lib.userFolders.length,
         pages_with_recognised_handwriting: hw, latest_edit: users[0] && `${users[0].name} at ${users[0].updated}` };
     },
   },
@@ -416,6 +463,7 @@ function toContent(result) {
 }
 async function handle(msg) {
   const { id, method, params } = msg;
+  log('recv', method, id === undefined ? '' : `id=${id}`);
   if (id === undefined || id === null) return; // notification
   try {
     if (method === 'initialize') {
@@ -436,9 +484,13 @@ async function handle(msg) {
       const t = tools[params && params.name];
       if (!t) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool ${params && params.name}` } });
       try {
+        const t0 = Date.now();
+        if (params.name !== 'import_to_goodnotes') await checkAccess();
         const r = await t.handler((params && params.arguments) || {});
+        log('tool ok', params.name, `${Date.now() - t0}ms`);
         return send({ jsonrpc: '2.0', id, result: toContent(r) });
       } catch (e) {
+        log('tool error', params && params.name, String(e && e.stack || e));
         return send({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: String(e && e.message || e) }] } });
       }
     }
@@ -451,6 +503,8 @@ async function handle(msg) {
 }
 
 if (require.main === module) {
+  log('start', { version: VERSION, node: process.version, execPath: process.execPath, electron: process.versions.electron || null,
+    nodeSqlite: !!DatabaseSync, sqliteLoadError, sqliteCli: SQLITE_CLI || null, lib: LIB });
   let buf = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -462,7 +516,7 @@ if (require.main === module) {
       Promise.resolve(handle(msg)).catch((e) => console.error(e));
     }
   });
-  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('end', () => { log('stdin closed'); process.exit(0); });
 }
 
 module.exports = { tools, decodeInk };
