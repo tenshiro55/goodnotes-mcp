@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "goodnotes-local",
   "display_name": "Goodnotes (local)",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Read and search your Goodnotes 6 notebooks on this Mac: handwriting text, typed text, PDF text and page thumbnails. Can import new PDFs into Goodnotes.",
   "long_description": "Reads Goodnotes 6's own local index on macOS in read-only mode. It never writes into Goodnotes' data. Existing notebooks cannot be edited; new content can be added by importing a PDF or image as a new notebook.",
   "author": {
@@ -16,9 +16,7 @@
       "args": [
         "${__dirname}/server/index.js"
       ],
-      "env": {
-        "GOODNOTES_MCP_LOG": "${HOME}/Developer/goodnotes-mcp/debug.log"
-      }
+      "env": {}
     }
   },
   "tools": [

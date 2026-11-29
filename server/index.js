@@ -12,14 +12,21 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const LIB = process.env.GOODNOTES_LIBRARY ||
   path.join(os.homedir(), 'Library/Containers/com.goodnotesapp.x/Data/Library');
 const DB_DIR = path.join(LIB, 'Databases');
 const ATTACH_DIR = path.join(LIB, 'Attachments');
 const THUMB_DIR = path.join(LIB, 'Caches/com.pinterest.PINDiskCache.PINCacheShared');
 const EXPORT_DIR = process.env.GOODNOTES_EXPORT_DIR || path.join(os.homedir(), 'Downloads', 'Goodnotes from Claude');
-const LOG_FILE = process.env.GOODNOTES_MCP_LOG || path.join(os.tmpdir(), 'goodnotes-mcp.log');
+function pickLogFile() {
+  const env = process.env.GOODNOTES_MCP_LOG;
+  if (env && !env.includes('${') && path.isAbsolute(env)) return env;
+  const dev = path.join(os.homedir(), 'Developer', 'goodnotes-mcp');
+  if (fs.existsSync(dev)) return path.join(dev, 'debug.log');
+  return path.join(os.homedir(), 'Library', 'Logs', 'goodnotes-mcp.log');
+}
+const LOG_FILE = pickLogFile();
 
 // ---------- debug log (never stdout: stdout is the MCP channel) ----------
 function log(...args) {
@@ -33,7 +40,14 @@ process.on('unhandledRejection', (e) => log('unhandledRejection', String(e && e.
 // ---------- database access ----------
 // Prefer node:sqlite. Some Node/Electron builds lack it, so fall back to macOS's /usr/bin/sqlite3.
 let DatabaseSync = null, sqliteLoadError = null;
-if (!process.env.GOODNOTES_FORCE_CLI) { try { ({ DatabaseSync } = require('node:sqlite')); } catch (e) { sqliteLoadError = String(e && e.message || e); } }
+let sqliteTried = false;
+function loadSqlite() {
+  if (sqliteTried) return; sqliteTried = true;
+  if (process.env.GOODNOTES_FORCE_CLI) return;
+  const t0 = Date.now();
+  try { ({ DatabaseSync } = require('node:sqlite')); } catch (e) { sqliteLoadError = String(e && e.message || e); }
+  log('sqlite backend', { nodeSqlite: !!DatabaseSync, sqliteLoadError, ms: Date.now() - t0 });
+}
 const SQLITE_CLI = [process.env.GOODNOTES_SQLITE3, '/usr/bin/sqlite3', '/opt/homebrew/bin/sqlite3', '/usr/local/bin/sqlite3'].find((p) => { if (!p) return false; try { fs.accessSync(p, fs.constants.X_OK); return true; } catch (e) { return false; } });
 
 function quote(v) {
@@ -56,6 +70,7 @@ class CliDb {
 
 let _proj = null, _fts = null;
 function openDb(name) {
+  loadSqlite();
   const file = path.join(DB_DIR, name);
   if (DatabaseSync) {
     const db = new DatabaseSync(file, { readOnly: true });
@@ -571,14 +586,14 @@ const tools = {
       const lib = library();
       const users = lib.notebooks.filter((n) => n.is_user);
       const hw = one(fts(), 'SELECT COUNT(DISTINCT page_id) AS n FROM annotation_text_content').n;
-      return { version: VERSION, node: process.version, sqlite: DatabaseSync ? 'node:sqlite' : SQLITE_CLI, log_file: LOG_FILE, data_folder: LIB, notebooks: users.length, folders: lib.userFolders.length,
+      return { version: VERSION, node: process.version, sqlite: (loadSqlite(), DatabaseSync ? 'node:sqlite' : SQLITE_CLI), log_file: LOG_FILE, data_folder: LIB, notebooks: users.length, folders: lib.userFolders.length,
         pages_with_recognised_handwriting: hw, latest_edit: users[0] && `${users[0].name} at ${users[0].updated}` };
     },
   },
 };
 
 // ---------- MCP stdio (JSON-RPC 2.0, newline-delimited) ----------
-function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); log('sent', msg.id === undefined ? '' : `id=${msg.id}`, msg.error ? 'error' : 'ok'); }
 function toContent(result) {
   if (result && Array.isArray(result.content)) return result;
   const text = typeof result === 'string' ? result : JSON.stringify(result, null, 1);
@@ -628,7 +643,7 @@ async function handle(msg) {
 
 if (require.main === module) {
   log('start', { version: VERSION, node: process.version, execPath: process.execPath, electron: process.versions.electron || null,
-    nodeSqlite: !!DatabaseSync, sqliteLoadError, sqliteCli: SQLITE_CLI || null, lib: LIB });
+    sqliteCli: SQLITE_CLI || null, lib: LIB, logEnv: process.env.GOODNOTES_MCP_LOG || null, cwd: process.cwd(), argv: process.argv, stdinTTY: !!process.stdin.isTTY });
   let buf = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
