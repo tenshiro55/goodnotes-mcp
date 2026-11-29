@@ -22,6 +22,30 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 หน้าต่างนี้มาจาก macOS โดยตรง Claude จึงกดแทนไม่ได้ ระบบจะจำบัญชีที่อนุญาตไว้ที่ `~/Library/Application Support/goodnotes-mcp/approved-account.json`
 ถ้า Goodnotes เปลี่ยนไปใช้บัญชีอื่น หน้าต่างจะขึ้นมาถามใหม่ ถ้าอยากให้ถามใหม่เอง สั่ง `goodnotes_account` พร้อม `reset: true`
 
+## ตัวอย่างการใช้งาน
+
+เปิดแชตใหม่ใน Claude Desktop แล้วพิมพ์สั่งเป็นภาษาธรรมดาได้เลย Claude จะเลือกเครื่องมือให้เอง
+
+| อยากทำอะไร | พิมพ์ว่า (ไทย) | Example (English) | เครื่องมือที่ใช้ |
+|---|---|---|---|
+| เช็คการเชื่อมต่อ + ยืนยันบัญชีครั้งแรก | "เช็ค goodnotes_status" | "Check goodnotes_status" | `goodnotes_status`, `goodnotes_account` |
+| ดูว่าใช้บัญชีไหนอยู่ | "ตอนนี้ connector ใช้บัญชี Goodnotes ไหน" | "Which Goodnotes account is approved?" | `goodnotes_account` |
+| ดูสมุดในโฟลเดอร์ | "มีสมุดอะไรบ้างในโฟลเดอร์ Medicine" | "List my notebooks in the Medicine folder" | `list_folders`, `list_notebooks` |
+| สมุดที่แก้ล่าสุด | "สมุดไหนที่ฉันเขียนล่าสุด 5 เล่ม" | "Show my 5 most recently edited notebooks" | `list_notebooks` |
+| สรุปทั้งเล่ม | "สรุปเนื้อหาสมุด Note Bio ให้หน่อย" | "Summarise my Note Bio notebook" | `read_notebook` |
+| อ่านหน้าเดียว | "อ่านหน้า 2 ของสมุด Note Eng" | "Read page 2 of Note Eng" | `read_page` |
+| ดูรูปหน้า (มีลายมือ) | "ขอดูหน้า 9 ของสมุด Basic" | "Show me page 9 of Basic" | `get_page_image` |
+| ค้นทุกสมุด | "ค้นหาคำว่า mitochondria ในทุกสมุด" | "Search all notebooks for mitochondria" | `search` |
+| ค้นเฉพาะเล่ม | "ในสมุด Note Bio มีหน้าไหนพูดถึง cell บ้าง" | "Which pages in Note Bio mention cell?" | `search` |
+| ทำแบบฝึกจากโน้ต | "ออกข้อสอบ 10 ข้อจากสมุด Note Eng" | "Make a 10-question quiz from Note Eng" | `read_notebook` |
+| ดึง PDF ต้นฉบับ | "export PDF ต้นฉบับของ English GAT.pdf" | "Export the original PDF of English GAT.pdf" | `export_page_background` |
+| เพิ่มสมุดใหม่ | "ทำสรุปสมุด 05Bio เป็น PDF แล้วนำเข้า Goodnotes เป็นสมุดใหม่" | "Make a PDF summary of my 05Bio notes and import it into Goodnotes" | `read_notebook` → `import_to_goodnotes` |
+
+เคล็ดลับ
+- ลายมือที่อ่านยาก ให้สั่ง "อ่านหน้า 3 ของสมุด X แบบมีคำทางเลือก" (`alternatives: true`) หรือ "ขอดูรูปหน้านั้นด้วย" เพื่อเทียบ
+- สมุดที่ชื่อซ้ำกัน ให้ระบุโฟลเดอร์ เช่น "สมุด Medicine/05Bio/Note Bio"
+- การนำเข้า PDF ต้องมีไฟล์ PDF ก่อน ใน Claude Desktop ให้ Claude สร้าง PDF ไว้ในเครื่อง (เช่นใน ~/Downloads) แล้วค่อยสั่งนำเข้า
+
 ## เครื่องมือ
 
 | เครื่องมือ | ทำอะไร |
