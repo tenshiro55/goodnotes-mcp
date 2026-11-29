@@ -11,8 +11,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
+const ink = require('./ink.js');
 
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const LIB = process.env.GOODNOTES_LIBRARY ||
   path.join(os.homedir(), 'Library/Containers/com.goodnotesapp.x/Data/Library');
 const DB_DIR = path.join(LIB, 'Databases');
@@ -102,6 +103,9 @@ function checkAccess() {
     });
   });
 }
+
+let _ink = null;
+function inkStore() { return _ink || (_ink = new ink.InkStore(path.join(DB_DIR, 'notes_main.db'))); }
 
 // ---------- account approval ----------
 // Before the first use, the person must approve (in a real macOS dialog, not via Claude)
@@ -566,6 +570,91 @@ const tools = {
       if (process.platform !== 'darwin') throw new Error('Import works only on macOS.');
       await run('/usr/bin/open', ['-a', 'Goodnotes', f]);
       return { opened: f, note: 'Goodnotes should now show the import. If it asks where to put it, choose a folder. Check the app to confirm.' };
+    },
+  },
+  list_highlights: {
+    description: 'List highlighter marks in a notebook (or a page range): colour (name + hex), page, position on the page, and the PDF/typed text underneath when there is any. Groups the result by colour. Reads Goodnotes ink data read-only.',
+    inputSchema: { type: 'object', required: ['notebook'], properties: {
+      notebook: { type: 'string', description: 'Notebook name or id.' },
+      page: { type: 'number', description: 'Only this page (1-based).' },
+      from_page: { type: 'number' }, to_page: { type: 'number' },
+      color: { type: 'string', description: 'Only this colour, e.g. "yellow" or "#ffff00".' },
+      limit: { type: 'number', description: 'Max highlights listed (counts per colour always cover all). Default 300.' },
+      include_pen: { type: 'boolean', description: 'Also summarise pen ink colours per page. Default false.' },
+    } },
+    handler: (a) => {
+      const nb = findNotebook(a.notebook);
+      const pages = pagesOf(nb.id);
+      const from = a.page || Math.max(1, a.from_page || 1);
+      const to = a.page || Math.min(pages.length, a.to_page || pages.length);
+      if (from < 1 || to > pages.length || from > to) throw new Error(`page must be 1..${pages.length}`);
+      const store = inkStore();
+      const want = a.color ? String(a.color).toLowerCase() : null;
+      const items = [], penSummary = [];
+      let scanned = 0;
+      for (let i = from; i <= to; i++) {
+        const pg = pages[i - 1];
+        const strokes = ink.strokesForPage(store, pg.id); scanned++;
+        const hl = strokes.filter((s) => s.tool === 1);
+        if (a.include_pen) {
+          const pens = {}; for (const s of strokes.filter((x) => x.tool !== 1)) { const n = ink.colorName(s.color); pens[n] = (pens[n] || 0) + 1; }
+          if (Object.keys(pens).length) penSummary.push({ page: i, pen_strokes_by_colour: pens });
+        }
+        if (!hl.length) continue;
+        let words = [], text = '';
+        if (pg.attachment_id) {
+          const r = one(fts(), `SELECT c.text AS text, p.glyph_rects AS rects FROM pdf_text_content c JOIN pdf_text_preview p ON p.text_id = c.text_id
+                               WHERE c.attachment_id = ? AND c.pdf_page_no = ? LIMIT 1`, pg.attachment_id, pg.page_number);
+          if (r && r.rects) { try { words = ink.parseWordRects(r.rects); text = r.text || ''; } catch (e) { words = []; } }
+        }
+        const typed = [];
+        for (const r of all(fts(), `SELECT c.text AS text, p.glyph_rects AS rects FROM textbox_text_content c JOIN textbox_text_preview p ON p.text_id = c.text_id WHERE c.page_id = ?`, pg.id)) {
+          try { typed.push({ words: ink.parseWordRects(r.rects), text: r.text || '' }); } catch (e) { /* ignore */ }
+        }
+        const hw = [];
+        for (const r of all(fts(), `SELECT c.text AS text, p.glyph_rects AS rects FROM annotation_text_content c JOIN annotation_text_preview p ON p.text_id = c.text_id WHERE c.page_id = ?`, pg.id)) {
+          try { hw.push(...ink.parseInkWordRects(r.rects, r.text)); } catch (e) { /* ignore */ }
+        }
+        for (const s of hl) {
+          const name = ink.colorName(s.color), hx = ink.hex(s.color);
+          if (want && want !== name && want !== hx && !name.includes(want)) continue;
+          let under = ink.wordsUnder(s, words, text);
+          for (const t of typed) { const u = ink.wordsUnder(s, t.words, t.text); if (u) under = under ? `${under} ${u}` : u; }
+          let inkText = ink.wordsUnder(s, hw, '');
+          if (inkText && !/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(inkText)) inkText = ''; // stray marks, not words
+          items.push({ page: i, colour: name, hex: hx, box: ink.bbox(s), text: under || undefined, handwriting: inkText || undefined });
+        }
+      }
+      // Merge strokes of the same colour that sit on the same line and touch (one highlight drawn in several strokes).
+      items.sort((x, y) => (x.page - y.page) || (x.box && y.box ? (x.box[1] - y.box[1]) || (x.box[0] - y.box[0]) : 0));
+      const merged = [];
+      const sameLine = (p, q) => p.box && q.box && Math.min(p.box[3], q.box[3]) - Math.max(p.box[1], q.box[1]) > 0.5 * Math.min(p.box[3] - p.box[1], q.box[3] - q.box[1])
+        && q.box[0] - p.box[2] < 15 && p.box[0] - q.box[2] < 15;
+      for (const it of items) {
+        const last = merged.find((m) => m.page === it.page && m.hex === it.hex && sameLine(m, it));
+        if (last) {
+          last.box = [Math.min(last.box[0], it.box[0]), Math.min(last.box[1], it.box[1]), Math.max(last.box[2], it.box[2]), Math.max(last.box[3], it.box[3])];
+          for (const f of ['text', 'handwriting']) if (it[f] && !(last[f] || '').includes(it[f])) last[f] = last[f] ? `${last[f]} ${it[f]}` : it[f];
+          continue;
+        }
+        merged.push({ ...it });
+      }
+      const limit = a.limit || 300;
+      const counts = {}, byColour = {};
+      merged.forEach((it, n) => {
+        const k = `${it.colour} ${it.hex}`;
+        counts[k] = (counts[k] || 0) + 1;
+        if (n < limit) (byColour[k] = byColour[k] || []).push({ page: it.page, text: it.text, handwriting: it.handwriting, box: it.box });
+      });
+      return {
+        notebook: nb.name, pages_scanned: `${from}-${to}`, highlights: merged.length,
+        counts_by_colour: counts,
+        shown: Math.min(limit, merged.length),
+        note: 'box = [x0, y0, x1, y1] in page points from the top-left of the page. text = PDF/typed text under the highlight; handwriting = recognised handwriting under it (machine recognition, can be wrong).' +
+          (merged.length > limit ? ` Only the first ${limit} are listed; narrow with page/from_page/to_page or color.` : ''),
+        by_colour: byColour,
+        pen_colours: a.include_pen ? penSummary : undefined,
+      };
     },
   },
   goodnotes_account: {

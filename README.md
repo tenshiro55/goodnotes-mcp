@@ -38,6 +38,9 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 | ค้นทุกสมุด | "ค้นหาคำว่า mitochondria ในทุกสมุด" | "Search all notebooks for mitochondria" | `search` |
 | ค้นเฉพาะเล่ม | "ในสมุด Note Bio มีหน้าไหนพูดถึง cell บ้าง" | "Which pages in Note Bio mention cell?" | `search` |
 | ทำแบบฝึกจากโน้ต | "ออกข้อสอบ 10 ข้อจากสมุด Note Eng" | "Make a 10-question quiz from Note Eng" | `read_notebook` |
+| ดูไฮไลต์ทั้งเล่ม | "สมุด Note Bio ไฮไลต์อะไรไว้บ้าง แยกตามสี" | "List my highlights in Note Bio by colour" | `list_highlights` |
+| ไฮไลต์สีเดียว | "ดึงคำที่ไฮไลต์สีเหลืองใน English GAT.pdf มาทำ flashcard" | "Make flashcards from the yellow highlights in English GAT.pdf" | `list_highlights` (`color`) |
+| ไฮไลต์หน้าเดียว | "หน้า 9 ของ English GAT.pdf ไฮไลต์ตรงไหนบ้าง" | "Where are the highlights on page 9 of English GAT.pdf?" | `list_highlights` (`page`) |
 | ดึง PDF ต้นฉบับ | "export PDF ต้นฉบับของ English GAT.pdf" | "Export the original PDF of English GAT.pdf" | `export_page_background` |
 | เพิ่มสมุดใหม่ | "ทำสรุปสมุด 05Bio เป็น PDF แล้วนำเข้า Goodnotes เป็นสมุดใหม่" | "Make a PDF summary of my 05Bio notes and import it into Goodnotes" | `read_notebook` → `import_to_goodnotes` |
 
@@ -57,6 +60,7 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 | `read_page` | อ่านข้อความเต็มของหน้า: ลายมือ (ที่ Goodnotes แปลงไว้), text box, ข้อความ PDF |
 | `read_notebook` | อ่านหลายหน้าพร้อมกัน สำหรับสรุปทั้งเล่ม |
 | `search` | ค้นทุกสมุด: ชื่อ, ลายมือ, text box, PDF, outline |
+| `list_highlights` | ดูไฮไลต์ในสมุด: สี (ชื่อ + hex), หน้า, ตำแหน่งบนหน้า และข้อความที่ถูกไฮไลต์ (ข้อความ PDF/text box และลายมือ) จัดกลุ่มตามสี |
 | `get_page_image` | ดูรูปหน้า (thumbnail ที่ Goodnotes cache ไว้ มีลายมือด้วย) |
 | `export_page_background` | บันทึกไฟล์ PDF/รูปต้นฉบับที่อยู่ใต้หน้า ไปที่ ~/Downloads/Goodnotes from Claude |
 | `import_to_goodnotes` | นำ PDF/รูปเข้า Goodnotes เป็นสมุดใหม่ |
@@ -65,6 +69,7 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 
 - **แก้ไขสมุดเดิมไม่ได้** ลายเส้นเก็บในฐานข้อมูลภายในของ Goodnotes (RocksDB + CRDT) ที่ sync กับ iCloud การเขียนตรงเสี่ยงทำโน้ตเสียทุกอุปกรณ์ connector นี้จึงเปิดแบบอ่านอย่างเดียวเสมอ
   ทางที่ปลอดภัย: ให้ Claude สร้าง PDF (สรุป, แบบฝึก ฯลฯ) แล้ว `import_to_goodnotes` เป็นสมุดใหม่
+- **ไฮไลต์:** อ่านจากฐานข้อมูลลายเส้นของ Goodnotes (RocksDB) แบบอ่านอย่างเดียว ไฮไลต์คือเส้นจากปากกาไฮไลต์ (โปร่ง 50%) ตำแหน่งเป็นจุดบนหน้า (pt) นับจากมุมซ้ายบน ข้อความใต้ไฮไลต์จับคู่จากตำแหน่งคำ อาจได้คำเกินหรือขาดตรงขอบ ส่วนรูปแบบข้อมูลนี้ได้มาจากการแกะเอง ถ้า Goodnotes อัปเดตรูปแบบ อาจต้องแก้ตาม
 - **ข้อความลายมือมาจากระบบจดจำของ Goodnotes** อาจผิดได้มาก โดยเฉพาะลายมือเร็วหรือภาษาไทย ใช้ `alternatives: true` หรือ `get_page_image` ช่วยตรวจ
 - หน้าที่ยังไม่ถูก index จะไม่มีข้อความ (Goodnotes index เองเมื่อเปิดหน้านั้น)
 - `get_page_image` มีภาพเฉพาะหน้าที่ Goodnotes เคยสร้าง thumbnail ไว้ ถ้าไม่มีให้เปิดหน้านั้นใน Goodnotes ครั้งหนึ่ง
