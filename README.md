@@ -15,10 +15,18 @@ claude mcp add goodnotes -- node ~/Developer/goodnotes-mcp/server/index.js
 ครั้งแรก macOS อาจถามว่า "Claude would like to access data from other apps" ให้กด Allow
 ถ้าไม่ถาม แต่ `goodnotes_status` แจ้งว่าเปิดข้อมูลไม่ได้ ให้เพิ่ม Claude ใน System Settings > Privacy & Security > Full Disk Access แล้วเปิด Claude ใหม่
 
+## ยืนยันบัญชีครั้งแรก
+
+ครั้งแรกที่ Claude เรียกใช้ จะมีหน้าต่าง macOS ชื่อ **Goodnotes connector** ขึ้นมา แสดง Apple ID (iCloud) ที่ใช้ในเครื่อง, Goodnotes account ID, แพ็กเกจ และจำนวนสมุด
+กด **Allow** เพื่ออนุญาต หรือ **Don't Allow** เพื่อปฏิเสธ (ถ้าไม่กดภายใน 50 วินาทีจะถือว่าไม่อนุญาต)
+หน้าต่างนี้มาจาก macOS โดยตรง Claude จึงกดแทนไม่ได้ ระบบจะจำบัญชีที่อนุญาตไว้ที่ `~/Library/Application Support/goodnotes-mcp/approved-account.json`
+ถ้า Goodnotes เปลี่ยนไปใช้บัญชีอื่น หน้าต่างจะขึ้นมาถามใหม่ ถ้าอยากให้ถามใหม่เอง สั่ง `goodnotes_account` พร้อม `reset: true`
+
 ## เครื่องมือ
 
 | เครื่องมือ | ทำอะไร |
 |---|---|
+| `goodnotes_account` | ดูบัญชีที่อนุญาตไว้ หรือ reset เพื่อให้ถามใหม่ |
 | `goodnotes_status` | เช็กว่าเข้าถึงข้อมูลได้ไหม เจอกี่สมุด |
 | `list_folders`, `list_notebooks` | ดูโฟลเดอร์และสมุดทั้งหมด (ล่าสุดก่อน) |
 | `get_notebook` | ดูหน้าในสมุดพร้อมตัวอย่างข้อความแต่ละหน้า |

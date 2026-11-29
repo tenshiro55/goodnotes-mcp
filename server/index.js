@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const LIB = process.env.GOODNOTES_LIBRARY ||
   path.join(os.homedir(), 'Library/Containers/com.goodnotesapp.x/Data/Library');
 const DB_DIR = path.join(LIB, 'Databases');
@@ -86,6 +86,118 @@ function checkAccess() {
       reject(new Error(`Cannot read ${file}. macOS blocked access: open System Settings > Privacy & Security > Full Disk Access, turn on Claude, then quit and reopen Claude.`));
     });
   });
+}
+
+// ---------- account approval ----------
+// Before the first use, the person must approve (in a real macOS dialog, not via Claude)
+// which Goodnotes account this connector may read. The choice is remembered; if Goodnotes
+// is later signed in to a different account, the dialog appears again.
+const CONFIG_FILE = process.env.GOODNOTES_MCP_CONFIG ||
+  path.join(os.homedir(), 'Library/Application Support/goodnotes-mcp/approved-account.json');
+
+function readPlistJson(file) {
+  if (!fs.existsSync(file)) return null;
+  try {
+    if (process.platform === 'darwin') {
+      return JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8', timeout: 15000, maxBuffer: 64 * 1024 * 1024 }));
+    }
+  } catch (e) {
+    // plutil cannot convert plists holding dates/data to JSON; fall back to xml1 text scraping.
+    try {
+      const xml = execFileSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', file], { encoding: 'utf8', timeout: 15000, maxBuffer: 64 * 1024 * 1024 });
+      return { __xml: xml };
+    } catch (e2) { log('plist read failed', file, String(e2)); }
+  }
+  return null;
+}
+function xmlString(xml, key) {
+  const m = xml.match(new RegExp(`<key>${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</key>\\s*<string>([^<]*)</string>`));
+  return m ? m[1] : null;
+}
+function xmlBool(xml, key) {
+  const m = xml.match(new RegExp(`<key>${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</key>\\s*<(true|false)/>`));
+  return m ? m[1] === 'true' : null;
+}
+function xmlData(xml, key) {
+  const m = xml.match(new RegExp(`<key>${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</key>\\s*<data>([^<]*)</data>`));
+  if (!m) return null;
+  try { return Buffer.from(m[1].replace(/\s+/g, ''), 'base64').toString('utf8'); } catch (e) { return null; }
+}
+
+function detectAccount() {
+  const prefs = path.join(LIB, 'Preferences/com.goodnotesapp.x.plist');
+  const acct = { goodnotes_account_id: null, icloud_user_record: null, paid: null, icloud_accounts: [] };
+  const p = readPlistJson(prefs);
+  if (p && p.__xml) {
+    const x = p.__xml;
+    acct.goodnotes_account_id = xmlString(x, 'com.goodnotes.tracking.cachedGNAccountId') || xmlString(x, 'BugsnagUserUserId');
+    acct.paid = xmlBool(x, 'GoodNotes.UserDefaults.isPaidUser');
+    const map = xmlData(x, 'user_id_mapping');
+    try { if (map) { const j = JSON.parse(map); acct.goodnotes_account_id = acct.goodnotes_account_id || j.gna; acct.icloud_user_record = j.ck; } } catch (e) { /* ignore */ }
+  } else if (p) {
+    acct.goodnotes_account_id = p['com.goodnotes.tracking.cachedGNAccountId'] || p.BugsnagUserUserId || null;
+    acct.paid = p['GoodNotes.UserDefaults.isPaidUser'];
+  }
+  if (!acct.icloud_user_record) {
+    try {
+      const r = all(proj(), "SELECT identity FROM user_identity WHERE isMe = 1 AND identity LIKE '\\_%' ESCAPE '\\' LIMIT 1");
+      if (r[0]) acct.icloud_user_record = r[0].identity;
+    } catch (e) { /* ignore */ }
+  }
+  // Apple IDs signed in on this Mac (Goodnotes syncs through the primary iCloud account).
+  const mm = readPlistJson(path.join(os.homedir(), 'Library/Preferences/MobileMeAccounts.plist'));
+  if (mm && Array.isArray(mm.Accounts)) {
+    for (const a of mm.Accounts) acct.icloud_accounts.push({ apple_id: a.AccountID || null, name: a.DisplayName || null, primary: !!(a.isPrimaryAccount || mm.Accounts.length === 1) });
+  } else if (mm && mm.__xml) {
+    const ids = [...mm.__xml.matchAll(/<key>AccountID<\/key>\s*<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+    for (const id of ids) acct.icloud_accounts.push({ apple_id: id, name: null, primary: ids.length === 1 });
+  }
+  const lib = library();
+  acct.notebooks = lib.notebooks.filter((n) => n.is_user).length;
+  acct.key = acct.goodnotes_account_id || acct.icloud_user_record || 'unknown';
+  return acct;
+}
+
+function loadApproval() { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (e) { return null; } }
+function saveApproval(a) { fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true }); fs.writeFileSync(CONFIG_FILE, JSON.stringify(a, null, 2)); }
+
+function describeAccount(a) {
+  const icloud = a.icloud_accounts.length
+    ? a.icloud_accounts.map((x) => `${x.apple_id || '?'}${x.name ? ` (${x.name})` : ''}${x.primary && a.icloud_accounts.length > 1 ? ' [primary]' : ''}`).join(', ')
+    : 'not found';
+  return `iCloud (Apple ID): ${icloud}\nGoodnotes account ID: ${a.goodnotes_account_id || 'not found'}\nPlan: ${a.paid === true ? 'paid' : a.paid === false ? 'free' : 'unknown'}\nNotebooks: ${a.notebooks}`;
+}
+
+function askUser(account) {
+  if (process.env.GOODNOTES_AUTO_APPROVE === '1') return Promise.resolve(true);
+  if (process.platform !== 'darwin') return Promise.resolve(false);
+  const text = `Claude wants to read this Goodnotes account on your Mac (read-only):\n\n${describeAccount(account)}\n\nAllow Claude to use this account?`;
+  const script = `display dialog ${JSON.stringify(text)} with title "Goodnotes connector" buttons {"Don't Allow", "Allow"} default button "Allow" cancel button "Don't Allow" with icon caution giving up after 50`;
+  return new Promise((resolve) => execFile('/usr/bin/osascript', ['-e', script], { timeout: 60000 }, (err, stdout) => {
+    log('approval dialog', { err: err && (err.code || err.message), stdout: String(stdout || '').trim() });
+    resolve(!err && /button returned:Allow/.test(stdout) && !/gave up:true/.test(stdout));
+  }));
+}
+
+let approvedKey = null, pendingApproval = null;
+async function ensureApproved() {
+  const account = detectAccount();
+  if (approvedKey === account.key) return account;
+  const saved = loadApproval();
+  if (saved && saved.key === account.key) { approvedKey = account.key; return account; }
+  if (!pendingApproval) {
+    pendingApproval = askUser(account).finally(() => { setTimeout(() => { pendingApproval = null; }, 0); });
+  }
+  const ok = await pendingApproval;
+  if (!ok) {
+    throw new Error(`The person did not approve this Goodnotes account (or the dialog timed out), so nothing was read.\n\n${describeAccount(account)}\n\nA macOS dialog titled "Goodnotes connector" asks for approval; ask the person to try again and click Allow.` +
+      (saved ? `\n\nNote: the previously approved account was different (${saved.goodnotes_account_id || saved.key}). Goodnotes may now be signed in to another account.` : ''));
+  }
+  saveApproval({ key: account.key, goodnotes_account_id: account.goodnotes_account_id, icloud_user_record: account.icloud_user_record,
+    icloud_accounts: account.icloud_accounts.map((x) => x.apple_id), approved_at: new Date().toISOString() });
+  approvedKey = account.key;
+  log('account approved', account.key);
+  return account;
 }
 
 // ---------- library model ----------
@@ -441,6 +553,17 @@ const tools = {
       return { opened: f, note: 'Goodnotes should now show the import. If it asks where to put it, choose a folder. Check the app to confirm.' };
     },
   },
+  goodnotes_account: {
+    description: 'Show which Goodnotes account (and Apple ID) this connector reads, and whether the person has approved it. reset=true forgets the approval so the macOS approval dialog appears again on next use.',
+    inputSchema: { type: 'object', properties: { reset: { type: 'boolean' } } },
+    handler: (a) => {
+      if (a.reset) { try { fs.unlinkSync(CONFIG_FILE); } catch (e) { /* ignore */ } approvedKey = null; }
+      const account = detectAccount();
+      const saved = loadApproval();
+      const approved = !!(saved && saved.key === account.key);
+      return `${describeAccount(account)}\nApproved: ${approved ? `yes (${saved.approved_at})` : 'no — the next Goodnotes request will show a macOS dialog asking the person to Allow this account'}`;
+    },
+  },
   goodnotes_status: {
     description: 'Check that the connector can see the Goodnotes data on this Mac, and how much it found.',
     inputSchema: { type: 'object', properties: {} },
@@ -471,7 +594,7 @@ async function handle(msg) {
         protocolVersion: (params && params.protocolVersion) || '2025-06-18',
         capabilities: { tools: {} },
         serverInfo: { name: 'goodnotes-local', version: VERSION },
-        instructions: 'Read-only access to the Goodnotes 6 library on this Mac. Find notebooks with list_notebooks or search, read pages with read_page / read_notebook, and look at a page with get_page_image. Handwriting text is machine recognition and can be wrong; check with get_page_image when it matters. Existing notebooks cannot be edited; to add content, make a PDF and use import_to_goodnotes.',
+        instructions: 'On first use a macOS dialog asks the person to approve which Goodnotes account may be read; if a tool says approval is missing, tell the person to look for that dialog. Read-only access to the Goodnotes 6 library on this Mac. Find notebooks with list_notebooks or search, read pages with read_page / read_notebook, and look at a page with get_page_image. Handwriting text is machine recognition and can be wrong; check with get_page_image when it matters. Existing notebooks cannot be edited; to add content, make a PDF and use import_to_goodnotes.',
       } });
     }
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
@@ -486,6 +609,7 @@ async function handle(msg) {
       try {
         const t0 = Date.now();
         if (params.name !== 'import_to_goodnotes') await checkAccess();
+        if (params.name !== 'goodnotes_account') await ensureApproved();
         const r = await t.handler((params && params.arguments) || {});
         log('tool ok', params.name, `${Date.now() - t0}ms`);
         return send({ jsonrpc: '2.0', id, result: toContent(r) });
@@ -519,4 +643,4 @@ if (require.main === module) {
   process.stdin.on('end', () => { log('stdin closed'); process.exit(0); });
 }
 
-module.exports = { tools, decodeInk };
+module.exports = { tools, decodeInk, xmlString, xmlBool, xmlData, describeAccount };
